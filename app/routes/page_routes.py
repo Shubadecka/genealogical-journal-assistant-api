@@ -9,7 +9,15 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 
 from app.core.dependencies import DbSession, CurrentUserId
 from app.schemas.entry import EntryResponse
-from app.schemas.page import PageListResponse, PageResponse, PageUpdateRequest, ProcessPageResponse, SinglePageResponse
+from app.schemas.page import (
+    PageBatchUploadResponse,
+    PageListResponse,
+    PageResponse,
+    PageRotateRequest,
+    PageUpdateRequest,
+    ProcessPageResponse,
+    SinglePageResponse,
+)
 from app.repositories.page_repository import PageRepository
 from app.repositories.entry_repository import EntryRepository
 from app.services.page_service import PageService
@@ -28,7 +36,7 @@ def get_page_service(db: DbSession) -> PageService:
 
 @router.post(
     "/batch",
-    response_model=PageListResponse,
+    response_model=PageBatchUploadResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Upload page images (batch)",
     responses={
@@ -39,7 +47,7 @@ def get_page_service(db: DbSession) -> PageService:
 )
 async def upload_pages_batch(
     user_id: CurrentUserId,
-    images: list[UploadFile] = File(..., description="One or more image files (jpg, png, gif, webp)"),
+    images: list[UploadFile] = File(..., description="One or more image files (any format Pillow can decode, including HEIC)"),
     date: date = Form(..., description="Shared upload date (YYYY-MM-DD)"),
     metadata: str = Form("[]", description='JSON array of per-file metadata, e.g. [{"pageStartDate":"2024-01-01"},{}]'),
     page_service: PageService = Depends(get_page_service),
@@ -47,9 +55,17 @@ async def upload_pages_batch(
     """
     Upload one or more journal page images in a single request.
 
+    All images are normalised to JPEG on the server. The response includes
+    ``imagesNormalizedToJpeg`` which is true when at least one image was
+    converted from a non-JPEG source format.
+
     Each image is paired with its metadata entry by index. The metadata
     JSON array must be the same length as the number of uploaded files
-    (or empty `[]` to default every start date to null).
+    (or empty ``[]`` to default every start date to null).
+
+    Optional per-file ``rotation`` in each metadata object: ``0``, ``90``,
+    ``180``, or ``270`` (degrees clockwise applied after JPEG normalization)
+    for sideways photos.
     """
     try:
         parsed_meta = json.loads(metadata)
@@ -65,11 +81,11 @@ async def upload_pages_batch(
             detail={"message": "metadata must be a JSON array"},
         )
 
-    # Pad metadata to match file count when caller sends []
     if len(parsed_meta) == 0:
         parsed_meta = [{}] * len(images)
 
     page_start_dates: list[date | None] = []
+    rotations: list[int] = []
     for item in parsed_meta:
         raw = item.get("pageStartDate") if isinstance(item, dict) else None
         if raw:
@@ -83,12 +99,39 @@ async def upload_pages_batch(
         else:
             page_start_dates.append(None)
 
+        rot_raw = item.get("rotation", 0) if isinstance(item, dict) else 0
+        if isinstance(rot_raw, bool):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"message": "rotation must be a number (0, 90, 180, or 270)"},
+            )
+        if isinstance(rot_raw, str):
+            try:
+                rot_raw = int(rot_raw.strip())
+            except ValueError:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={"message": f"Invalid rotation in metadata: {rot_raw!r}"},
+                )
+        if not isinstance(rot_raw, int):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"message": "rotation must be an integer degrees value"},
+            )
+        if rot_raw not in (0, 90, 180, 270):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"message": "rotation must be 0, 90, 180, or 270"},
+            )
+        rotations.append(rot_raw)
+
     try:
-        pages = await page_service.upload_pages_batch(
+        pages, any_converted = await page_service.upload_pages_batch(
             user_id=user_id,
             images=images,
             uploaded_date=date,
             page_start_dates=page_start_dates,
+            rotations_clockwise_degrees=rotations,
         )
     except ValueError as e:
         error_msg = str(e)
@@ -102,7 +145,7 @@ async def upload_pages_batch(
             detail={"message": error_msg},
         )
 
-    return PageListResponse(
+    return PageBatchUploadResponse(
         pages=[
             PageResponse(
                 id=p["id"],
@@ -117,6 +160,7 @@ async def upload_pages_batch(
             for p in pages
         ],
         total=len(pages),
+        imagesNormalizedToJpeg=any_converted,
     )
 
 
@@ -169,6 +213,58 @@ async def list_pages(
             for p in pages
         ],
         total=len(pages),
+    )
+
+
+@router.post(
+    "/{page_id}/rotate",
+    response_model=SinglePageResponse,
+    summary="Rotate page image",
+    responses={
+        400: {"description": "Invalid rotation value"},
+        401: {"description": "Not authenticated"},
+        404: {"description": "Page not found"},
+    },
+)
+async def rotate_page_image(
+    page_id: UUID,
+    body: PageRotateRequest,
+    user_id: CurrentUserId,
+    page_service: PageService = Depends(get_page_service),
+):
+    """
+    Rotate the stored image file by 90° (clockwise or counter-clockwise) or 180°.
+    Re-encodes as JPEG; useful for correcting sideways scans. Re-run OCR if needed.
+    """
+    try:
+        page = await page_service.rotate_page_image(
+            page_id=page_id,
+            user_id=user_id,
+            delta_clockwise_degrees=body.delta_clockwise_degrees,
+        )
+    except ValueError as e:
+        error_msg = str(e)
+        if "not found" in error_msg.lower():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"message": error_msg},
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": error_msg},
+        )
+
+    return SinglePageResponse(
+        page=PageResponse(
+            id=page["id"],
+            imageUrl=page["image_url"],
+            date=page["uploaded_date"],
+            page_start_date=page["page_start_date"],
+            page_end_date=page["page_end_date"],
+            notes=page["notes"],
+            status=page["page_status"],
+            createdAt=page["created_at"],
+        )
     )
 
 

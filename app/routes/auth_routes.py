@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
+from app.core.config import settings
 from app.core.dependencies import DbSession, CurrentUserId
 from app.schemas.auth import (
     RegisterRequest,
@@ -61,12 +62,11 @@ async def register(
             detail={"message": msg}
         )
     
-    # Set JWT token in httpOnly cookie
     response.set_cookie(
         key="access_token",
         value=token,
         httponly=True,
-        secure=False,  # Set to False in development if not using HTTPS
+        secure=settings.cookie_secure,
         samesite="lax",
         max_age=60 * 60 * 24  # 24 hours
     )
@@ -109,12 +109,11 @@ async def login(
             detail={"message": str(e)}
         )
     
-    # Set JWT token in httpOnly cookie
     response.set_cookie(
         key="access_token",
         value=token,
         httponly=True,
-        secure=True,
+        secure=settings.cookie_secure,
         samesite="lax",
         max_age=60 * 60 * 24  # 24 hours
     )
@@ -141,7 +140,7 @@ async def logout(response: Response):
     response.delete_cookie(
         key="access_token",
         httponly=True,
-        secure=True,
+        secure=settings.cookie_secure,
         samesite="lax"
     )
     return None

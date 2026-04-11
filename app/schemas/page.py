@@ -74,6 +74,18 @@ class PageUpdateRequest(BaseModel):
     notes: str | None = Field(None, description="Optional notes about the page")
 
 
+class PageRotateRequest(BaseModel):
+    """Rotate the page image in quarter-turn steps relative to its current orientation."""
+
+    delta_clockwise_degrees: int = Field(
+        ...,
+        alias="deltaClockwiseDegrees",
+        description="90 or -90 for quarter turns; 180 or -180 for upside-down",
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class PageListResponse(BaseModel):
     """Schema for paginated page list response."""
     
@@ -98,4 +110,20 @@ class PageListResponse(BaseModel):
                 "total": 1
             }
         }
+    )
+
+
+class PageBatchUploadResponse(BaseModel):
+    """Response for the batch upload endpoint, includes conversion flag."""
+
+    pages: list[PageResponse] = Field(..., description="List of created pages")
+    total: int = Field(..., description="Number of pages created")
+    images_normalized_to_jpeg: bool = Field(
+        False,
+        alias="imagesNormalizedToJpeg",
+        description="True when any uploaded image was converted from a non-JPEG format",
+    )
+
+    model_config = ConfigDict(
+        populate_by_name=True,
     )

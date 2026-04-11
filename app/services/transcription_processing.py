@@ -20,10 +20,10 @@ class TranscriptionProcessingService(ITranscriptionProcessingService):
         split_response = await self._split_page(page_date, raw_text)
         if split_response is None:
             logger.error(
-                "Split step returned None. Check that RESPONSE_MODEL is set and Ollama is reachable; see ollama logs above."
+                "Split step returned None. Check that VLM_MODEL is set and Ollama is reachable; see ollama logs above."
             )
             raise ValueError(
-                "Transcription split returned no response. Ensure RESPONSE_MODEL is set in .env and the Ollama service is running."
+                "Transcription split returned no response. Ensure VLM_MODEL is set in .env and the Ollama service is running."
             )
         logger.info("Split response received (%d chars)", len(split_response))
         cleaned = self._strip_markdown_fences(split_response)
@@ -53,7 +53,7 @@ Example:
   {{"entry_date": "2024-01-15", "raw_ocr_transcription": "Today I went for a walk..."}},
   {{"entry_date": "2024-01-16", "raw_ocr_transcription": "Woke up early..."}}
 ]"""
-        logger.debug("Calling response model to split page (prompt_len=%d)", len(prompt))
+        logger.debug("Calling VLM to split page (prompt_len=%d)", len(prompt))
         split_response = await ollama.generate(prompt)
         return split_response
 

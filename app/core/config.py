@@ -48,8 +48,7 @@ class Settings(BaseSettings):
     # Ollama settings
     ollama_host: str = "host.docker.internal"
     ollama_port: int = 11434
-    ocr_model: str = ""
-    response_model: str = ""
+    vlm_model: str = ""
     embedding_model: str = ""
     embedding_dim: int = 1024
     
@@ -60,6 +59,15 @@ class Settings(BaseSettings):
 
     # CORS settings
     cors_origins: list[str] = ["http://localhost:5173", "http://localhost:3001"]
+
+    # When True: HTTP-friendly cookies (Secure=false), intended for local / LAN dev.
+    # When False: production-style cookies (Secure=true); use only behind HTTPS.
+    run_in_development_mode: bool = False
+
+    @property
+    def cookie_secure(self) -> bool:
+        """Whether auth cookies use the Secure flag (HTTPS only)."""
+        return not self.run_in_development_mode
 
     # Email allowlist settings
     # Set RESTRICT_EMAIL_DOMAINS=true to enable, then list allowed domains in ALLOWED_EMAIL_DOMAINS

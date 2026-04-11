@@ -1,15 +1,18 @@
 """Route handlers for the agentic OCR cleanup endpoint."""
 
 import logging
+import os
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 
 from app.agentic_cleanup.orchestrator import CleanupOrchestrator
+from app.core.config import settings
 from app.core.database import create_db_session
 from app.core.dependencies import CurrentUserId, DbSession
 from app.core.ollama_utils import ollama
 from app.repositories.entry_repository import EntryRepository
+from app.repositories.page_repository import PageRepository
 
 logger = logging.getLogger("api.cleanup")
 
@@ -45,22 +48,35 @@ async def improve_entry(
     """
     entry_repo = _get_entry_repo(db)
 
-    if not await entry_repo.exists(entry_id, user_id):
+    entry = await entry_repo.get_by_id(entry_id, user_id)
+    if entry is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"message": "Entry not found"},
         )
 
-    background_tasks.add_task(_run_cleanup, entry_id, user_id)
+    page_image_path: str | None = None
+    page_id = entry.get("page_id")
+    if page_id:
+        page_repo = PageRepository(db)
+        rel_path = await page_repo.get_image_path(page_id, user_id)
+        if rel_path:
+            page_image_path = os.path.join(settings.upload_dir, rel_path)
+
+    background_tasks.add_task(_run_cleanup, entry_id, user_id, page_image_path)
 
 
-async def _run_cleanup(entry_id: UUID, user_id: UUID) -> None:
+async def _run_cleanup(
+    entry_id: UUID, user_id: UUID, page_image_path: str | None
+) -> None:
     """Background task that creates its own DB session and drives the agent loop."""
     async with create_db_session() as db:
         try:
             entry_repo = EntryRepository(db)
             orchestrator = CleanupOrchestrator(entry_repo, ollama)
-            await orchestrator.improve_entry(entry_id, user_id, db)
+            await orchestrator.improve_entry(
+                entry_id, user_id, db, page_image_path=page_image_path,
+            )
             await db.commit()
         except Exception:
             await db.rollback()

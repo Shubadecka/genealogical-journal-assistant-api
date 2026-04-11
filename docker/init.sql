@@ -45,7 +45,7 @@ CREATE TABLE pages (
     page_start_date DATE,
     page_end_date DATE,
     notes TEXT,
-    page_status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (page_status IN ('pending', 'transcribed')),
+    page_status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (page_status IN ('pending', 'transcribed', 'failed')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
