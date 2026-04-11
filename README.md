@@ -44,13 +44,23 @@ Interactive docs: `http://localhost:1442/docs`
 
 ### Docker Compose
 
+**Published API image on Docker Hub:** [shubadecka/genealogical-journal-assistant-api](https://hub.docker.com/repository/docker/shubadecka/genealogical-journal-assistant-api/general) — pull with `docker pull shubadecka/genealogical-journal-assistant-api:v1.0.0`.
+
+- **`docker-compose.yml`** — pulls the API image from Docker Hub and builds only Postgres (pgvector + init schema).
+- **`docker-compose-build.yml`** — builds the API image from this repo.
+
 ```bash
-docker-compose up --build
+# Use published images (recommended after configuring .env)
+docker compose --env-file .env pull
+docker compose --env-file .env up -d
+
+# Or build the API locally
+docker compose -f docker-compose-build.yml --env-file .env up --build -d
 ```
 
-This starts both the API and a PostgreSQL container. Ports:
+Ports (defaults):
 - API: `localhost:1442`
-- PostgreSQL: `localhost:1456`
+- PostgreSQL: `localhost:1456` (override with `DATABASE_PUBLISH_PORT` where supported)
 
 ### Running tests
 
