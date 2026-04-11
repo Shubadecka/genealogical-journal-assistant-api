@@ -1,10 +1,15 @@
+# Pull API image from Docker Hub; build Postgres locally (pgvector + schema).
+# From pcs-api:
+#   docker compose --env-file .env pull
+#   docker compose --env-file .env up -d
+
 services:
   db:
     build:
       context: .
       dockerfile: Dockerfile.postgres
     ports:
-      - "1456:5432"
+      - "${DATABASE_PUBLISH_PORT:-1456}:5432"
     environment:
       POSTGRES_DB: journal_db
       POSTGRES_USER: postgres
@@ -18,27 +23,21 @@ services:
       retries: 5
 
   api:
-    build: .
+    image: shubadecka/genealogical-journal-assistant-api:v1.0.0
     ports:
-      - "1442:1442"
+      - "${API_PUBLISH_PORT:-1442}:1442"
     depends_on:
       db:
         condition: service_healthy
+    env_file:
+      - .env
     environment:
       DATABASE_HOST: db
       DATABASE_PORT: 5432
       DATABASE_NAME: journal_db
       DATABASE_USER: postgres
-      DATABASE_PASSWORD: ${DATABASE_PASSWORD}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
-      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
-      JWT_EXPIRY_HOURS: ${JWT_EXPIRY_HOURS:-24}
-      RUN_IN_DEVELOPMENT_MODE: ${RUN_IN_DEVELOPMENT_MODE:-true}
       OLLAMA_HOST: ${OLLAMA_HOST:-host.docker.internal}
       OLLAMA_PORT: ${OLLAMA_PORT:-11434}
-      VLM_MODEL: ${VLM_MODEL:-}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
-      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
