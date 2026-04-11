@@ -4,11 +4,13 @@ File I/O (aiofiles, os) and the repository are fully mocked so no filesystem
 or database access is required.
 """
 
+import io
 import uuid
 from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from PIL import Image
 
 from app.services.page_service import PageService
 
@@ -16,6 +18,19 @@ from app.services.page_service import PageService
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _make_image_bytes(fmt: str = "JPEG", size: tuple[int, int] = (1, 1), mode: str = "RGB") -> bytes:
+    """Generate minimal valid image bytes in the given Pillow format."""
+    img = Image.new(mode, size, color=(255, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, format=fmt)
+    return buf.getvalue()
+
+
+JPEG_BYTES = _make_image_bytes("JPEG")
+PNG_BYTES = _make_image_bytes("PNG")
+PNG_RGBA_BYTES = _make_image_bytes("PNG", mode="RGBA")
+
 
 def make_repo(
     *,
@@ -39,7 +54,7 @@ def make_page(page_id: uuid.UUID, user_id: uuid.UUID, status: str = "pending") -
     return {
         "id": page_id,
         "user_id": user_id,
-        "image_path": f"{user_id}/test-image.jpg",
+        "image_path": f"{user_id}/test-image.jpeg",
         "uploaded_date": date(2024, 1, 15),
         "page_start_date": None,
         "page_end_date": None,
@@ -49,8 +64,10 @@ def make_page(page_id: uuid.UUID, user_id: uuid.UUID, status: str = "pending") -
     }
 
 
-def make_upload_file(filename: str = "photo.jpg", content: bytes = b"fake image data") -> MagicMock:
+def make_upload_file(filename: str = "photo.jpg", content: bytes | None = None) -> MagicMock:
     """Return a mock that behaves like a FastAPI UploadFile."""
+    if content is None:
+        content = JPEG_BYTES
     mock = MagicMock()
     mock.filename = filename
     mock.read = AsyncMock(return_value=content)
@@ -119,11 +136,11 @@ class TestGetPage:
 # ---------------------------------------------------------------------------
 
 class TestUploadPage:
-    async def test_successful_upload(self, user_id, page_id):
+    async def test_successful_jpeg_upload(self, user_id, page_id):
         page = make_page(page_id, user_id)
         repo = make_repo(page=page)
         service = PageService(repo)
-        upload = make_upload_file("photo.jpg")
+        upload = make_upload_file("photo.jpg", JPEG_BYTES)
 
         patch_open, patch_makedirs = patch_file_io()
         with patch_open, patch_makedirs:
@@ -135,26 +152,42 @@ class TestUploadPage:
 
         assert "image_url" in result
         repo.create.assert_awaited_once()
+        _, kwargs = repo.create.call_args
+        assert kwargs["image_path"].endswith(".jpeg")
 
-    @pytest.mark.parametrize("filename", ["photo.jpg", "scan.jpeg", "img.png", "anim.gif", "img.webp"])
-    async def test_allowed_extensions(self, user_id, page_id, filename):
+    async def test_png_converted_to_jpeg(self, user_id, page_id):
         page = make_page(page_id, user_id)
         repo = make_repo(page=page)
         service = PageService(repo)
-        upload = make_upload_file(filename)
+        upload = make_upload_file("scan.png", PNG_BYTES)
 
         patch_open, patch_makedirs = patch_file_io()
         with patch_open, patch_makedirs:
             result = await service.upload_page(user_id, upload, date(2024, 1, 15))
 
         assert "image_url" in result
+        _, kwargs = repo.create.call_args
+        assert kwargs["image_path"].endswith(".jpeg")
 
-    @pytest.mark.parametrize("filename", ["doc.pdf", "virus.exe", "data.csv", "archive.zip"])
-    async def test_disallowed_extensions_raise(self, user_id, filename):
+    async def test_rgba_png_converted_to_jpeg(self, user_id, page_id):
+        page = make_page(page_id, user_id)
+        repo = make_repo(page=page)
+        service = PageService(repo)
+        upload = make_upload_file("transparent.png", PNG_RGBA_BYTES)
+
+        patch_open, patch_makedirs = patch_file_io()
+        with patch_open, patch_makedirs:
+            result = await service.upload_page(user_id, upload, date(2024, 1, 15))
+
+        assert "image_url" in result
+        _, kwargs = repo.create.call_args
+        assert kwargs["image_path"].endswith(".jpeg")
+
+    async def test_undecodable_bytes_raise(self, user_id):
         service = PageService(make_repo())
-        upload = make_upload_file(filename)
+        upload = make_upload_file("mystery.bin", b"this is not an image")
 
-        with pytest.raises(ValueError, match="Invalid image format"):
+        with pytest.raises(ValueError, match="Cannot decode image"):
             await service.upload_page(user_id, upload, date(2024, 1, 15))
 
     async def test_no_filename_raises(self, user_id):
@@ -167,8 +200,7 @@ class TestUploadPage:
 
     async def test_file_too_large_raises(self, user_id):
         service = PageService(make_repo())
-        # 11 MB — exceeds the 10 MB limit in settings
-        oversized = b"x" * (11 * 1024 * 1024)
+        oversized = b"x" * (51 * 1024 * 1024)
         upload = make_upload_file("photo.jpg", content=oversized)
 
         with pytest.raises(ValueError, match="File too large"):
@@ -186,6 +218,50 @@ class TestUploadPage:
 
         _, kwargs = repo.create.call_args
         assert kwargs["page_start_date"] == date(2024, 1, 10)
+
+
+class TestUploadPagesBatch:
+    async def test_batch_all_jpeg_returns_no_conversion_flag(self, user_id, page_id):
+        page = make_page(page_id, user_id)
+        repo = make_repo(page=page)
+        service = PageService(repo)
+
+        uploads = [make_upload_file("a.jpg", JPEG_BYTES), make_upload_file("b.jpeg", JPEG_BYTES)]
+        patch_open, patch_makedirs = patch_file_io()
+        with patch_open, patch_makedirs:
+            pages, any_converted = await service.upload_pages_batch(
+                user_id, uploads, date(2024, 1, 15), [None, None],
+            )
+
+        assert len(pages) == 2
+        assert any_converted is False
+
+    async def test_batch_with_png_sets_conversion_flag(self, user_id, page_id):
+        page = make_page(page_id, user_id)
+        repo = make_repo(page=page)
+        service = PageService(repo)
+
+        uploads = [make_upload_file("a.jpg", JPEG_BYTES), make_upload_file("b.png", PNG_BYTES)]
+        patch_open, patch_makedirs = patch_file_io()
+        with patch_open, patch_makedirs:
+            pages, any_converted = await service.upload_pages_batch(
+                user_id, uploads, date(2024, 1, 15), [None, None],
+            )
+
+        assert len(pages) == 2
+        assert any_converted is True
+
+    async def test_batch_empty_raises(self, user_id):
+        service = PageService(make_repo())
+        with pytest.raises(ValueError, match="At least one image"):
+            await service.upload_pages_batch(user_id, [], date(2024, 1, 15), [])
+
+    async def test_batch_length_mismatch_raises(self, user_id):
+        service = PageService(make_repo())
+        with pytest.raises(ValueError, match="must match"):
+            await service.upload_pages_batch(
+                user_id, [make_upload_file()], date(2024, 1, 15), [None, None],
+            )
 
 
 # ---------------------------------------------------------------------------

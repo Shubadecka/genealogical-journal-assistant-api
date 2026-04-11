@@ -37,3 +37,7 @@ httpx>=0.28.1
 
 # pgvector for vector embeddings (SQLAlchemy + asyncpg integration)
 pgvector>=0.3.0
+
+# Image processing — normalize all uploads to JPEG
+Pillow>=10.0.0
+pillow-heif>=0.18.0

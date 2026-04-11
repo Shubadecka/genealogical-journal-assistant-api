@@ -16,14 +16,15 @@ from app.interfaces.repositories.entry_repository import IEntryRepository
 from app.core.config import settings
 from app.core.ollama_utils import ollama
 from app.services.transcription_processing import TranscriptionProcessingService
+from app.utils.image_to_jpeg import (
+    apply_rotation_after_jpeg,
+    convert_to_jpeg,
+    rotate_jpeg_relative_90,
+)
 
 _transcription_processor = TranscriptionProcessingService()
 
 logger = logging.getLogger("page_service")
-
-
-# Allowed image extensions
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 
 
 class PageService(IPageService):
@@ -46,24 +47,26 @@ class PageService(IPageService):
         image: UploadFile,
         uploaded_date: date,
         page_start_date: date | None = None,
-    ) -> dict[str, Any]:
-        """Validate, save one image to disk, and insert its page row."""
+        rotation_clockwise_degrees: int = 0,
+    ) -> tuple[dict[str, Any], bool]:
+        """Validate, convert to JPEG, save to disk, and insert a page row.
+
+        Returns ``(page_dict, was_already_jpeg)``.
+        """
         if image.filename is None:
             raise ValueError("No image file provided")
-
-        _, ext = os.path.splitext(image.filename)
-        ext = ext.lower()
-
-        if ext not in ALLOWED_EXTENSIONS:
-            raise ValueError(f"Invalid image format. Allowed: {', '.join(ALLOWED_EXTENSIONS)}")
+        if rotation_clockwise_degrees not in (0, 90, 180, 270):
+            raise ValueError("rotation must be 0, 90, 180, or 270")
 
         content = await image.read()
         if len(content) > settings.max_upload_size:
             raise ValueError(f"File too large. Maximum size: {settings.max_upload_size // (1024 * 1024)}MB")
 
-        await image.seek(0)
+        jpeg_bytes, was_jpeg = convert_to_jpeg(content)
+        if rotation_clockwise_degrees:
+            jpeg_bytes = apply_rotation_after_jpeg(jpeg_bytes, rotation_clockwise_degrees)
 
-        unique_filename = f"{uuid.uuid4()}{ext}"
+        unique_filename = f"{uuid.uuid4()}.jpeg"
 
         user_upload_dir = os.path.join(settings.upload_dir, str(user_id))
         os.makedirs(user_upload_dir, exist_ok=True)
@@ -71,7 +74,7 @@ class PageService(IPageService):
         file_path = os.path.join(user_upload_dir, unique_filename)
 
         async with aiofiles.open(file_path, "wb") as f:
-            await f.write(content)
+            await f.write(jpeg_bytes)
 
         relative_path = f"{user_id}/{unique_filename}"
 
@@ -91,7 +94,7 @@ class PageService(IPageService):
             "notes": page["notes"],
             "page_status": page["page_status"],
             "created_at": page["created_at"],
-        }
+        }, was_jpeg
 
     async def upload_page(
         self,
@@ -101,12 +104,13 @@ class PageService(IPageService):
         page_start_date: date | None = None,
     ) -> dict[str, Any]:
         """Upload a single page image (legacy convenience wrapper)."""
-        return await self._save_single_image(
+        page, _was_jpeg = await self._save_single_image(
             user_id=user_id,
             image=image,
             uploaded_date=uploaded_date,
             page_start_date=page_start_date,
         )
+        return page
 
     async def upload_pages_batch(
         self,
@@ -114,13 +118,12 @@ class PageService(IPageService):
         images: list[UploadFile],
         uploaded_date: date,
         page_start_dates: list[date | None],
-    ) -> list[dict[str, Any]]:
+        rotations_clockwise_degrees: list[int] | None = None,
+    ) -> tuple[list[dict[str, Any]], bool]:
         """Upload multiple page images in one batch.
 
-        Args:
-            images: List of uploaded image files.
-            uploaded_date: Shared upload date for every page.
-            page_start_dates: Per-file start dates aligned by index.
+        Returns ``(pages, any_converted)`` where *any_converted* is True
+        when at least one image was not already JPEG.
         """
         if not images:
             raise ValueError("At least one image is required")
@@ -129,17 +132,64 @@ class PageService(IPageService):
                 f"Number of images ({len(images)}) must match number of "
                 f"metadata entries ({len(page_start_dates)})"
             )
+        rots = rotations_clockwise_degrees or [0] * len(images)
+        if len(rots) != len(images):
+            raise ValueError(
+                f"Number of images ({len(images)}) must match number of rotation values ({len(rots)})"
+            )
 
         pages: list[dict[str, Any]] = []
-        for image, start_date in zip(images, page_start_dates):
-            page = await self._save_single_image(
+        any_converted = False
+        for image, start_date, rotation in zip(images, page_start_dates, rots):
+            page, was_jpeg = await self._save_single_image(
                 user_id=user_id,
                 image=image,
                 uploaded_date=uploaded_date,
                 page_start_date=start_date,
+                rotation_clockwise_degrees=rotation,
             )
             pages.append(page)
-        return pages
+            if not was_jpeg:
+                any_converted = True
+        return pages, any_converted
+
+    async def rotate_page_image(
+        self,
+        page_id: UUID,
+        user_id: UUID,
+        delta_clockwise_degrees: int,
+    ) -> dict[str, Any]:
+        """Rotate the stored JPEG by ±90° or 180° clockwise (relative to current pixels)."""
+        page = await self.page_repository.get_by_id(page_id, user_id)
+        if page is None:
+            raise ValueError("Page not found")
+
+        full_path = os.path.join(settings.upload_dir, page["image_path"])
+        if not os.path.isfile(full_path):
+            raise ValueError("Image file not found")
+
+        async with aiofiles.open(full_path, "rb") as f:
+            data = await f.read()
+
+        try:
+            new_bytes = rotate_jpeg_relative_90(data, delta_clockwise_degrees)
+        except ValueError as e:
+            raise ValueError(str(e)) from e
+
+        async with aiofiles.open(full_path, "wb") as f:
+            await f.write(new_bytes)
+
+        mtime_ns = int(os.path.getmtime(full_path) * 1_000_000_000)
+        return {
+            "id": page["id"],
+            "image_url": self.get_image_url(page["image_path"], cache_bust=mtime_ns),
+            "uploaded_date": page["uploaded_date"],
+            "page_start_date": page["page_start_date"],
+            "page_end_date": page["page_end_date"],
+            "notes": page["notes"],
+            "page_status": page["page_status"],
+            "created_at": page["created_at"],
+        }
     
     async def process_page(
         self,
@@ -193,10 +243,17 @@ class PageService(IPageService):
             )
             created_entries.append(entry)
 
+        update_kwargs: dict[str, Any] = {}
+        if page["page_start_date"] is None:
+            entry_dates = [e["entry_date"] for e in created_entries if e.get("entry_date")]
+            if entry_dates:
+                update_kwargs["page_start_date"] = min(entry_dates)
+
         page = await self.page_repository.update_status(
             page_id=page_id,
             user_id=user_id,
             page_status="transcribed",
+            **update_kwargs,
         ) or page
 
         logger.info("Process page completed: page_id=%s entries=%d", page_id, len(created_entries))
@@ -354,7 +411,9 @@ class PageService(IPageService):
             "created_at": page["created_at"],
         }
 
-    def get_image_url(self, image_path: str) -> str:
-        """Construct the full URL for an image path."""
-        base_url = f"http://{settings.api_host}:{settings.api_port}"
-        return f"{base_url}/uploads/{image_path}"
+    def get_image_url(self, image_path: str, *, cache_bust: int | None = None) -> str:
+        """Construct a root-relative URL for an image path."""
+        url = f"/uploads/{image_path}"
+        if cache_bust is not None:
+            url = f"{url}?v={cache_bust}"
+        return url

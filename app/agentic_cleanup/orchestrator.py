@@ -1,5 +1,6 @@
 """Agent loop orchestrator for the agentic OCR cleanup layer."""
 
+import base64
 import logging
 from pathlib import Path
 from uuid import UUID
@@ -45,6 +46,7 @@ class CleanupOrchestrator(ICleanupOrchestrator):
         entry_id: UUID,
         user_id: UUID,
         db: AsyncSession,
+        page_image_path: str | None = None,
     ) -> None:
         """Run the agent loop to improve the OCR transcription of an entry.
 
@@ -64,11 +66,17 @@ class CleanupOrchestrator(ICleanupOrchestrator):
 
         # 3. Build the initial message list
         system_prompt = _load_system_prompt()
-        user_message = _build_user_message(entry_date, raw_text, error_analysis)
+        user_message_text = _build_user_message(entry_date, raw_text, error_analysis)
+
+        user_msg: dict = {"role": "user", "content": user_message_text}
+        if page_image_path:
+            b64 = _encode_image(page_image_path)
+            if b64:
+                user_msg["images"] = [b64]
 
         messages: list[dict] = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_message},
+            user_msg,
         ]
 
         # 4. Instantiate tools scoped to this user and entry
@@ -160,6 +168,16 @@ async def _write_improvement(
         logger.error(
             "Failed to write improvement for entry %s — update returned None", entry_id
         )
+
+
+def _encode_image(path: str) -> str | None:
+    """Read an image file and return its base64-encoded contents, or None on error."""
+    try:
+        with open(path, "rb") as f:
+            return base64.b64encode(f.read()).decode("utf-8")
+    except Exception as exc:
+        logger.warning("Could not read page image %s: %s", path, exc)
+        return None
 
 
 def _build_user_message(entry_date: str, raw_text: str, error_analysis: str) -> str:

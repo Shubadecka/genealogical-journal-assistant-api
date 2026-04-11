@@ -20,11 +20,11 @@ class IPageService(ABC):
         page_start_date: date | None = None,
     ) -> dict[str, Any]:
         """
-        Upload a new page image.
+        Upload a new page image.  The image is converted to JPEG on the server.
         
         Args:
             user_id: The user's UUID
-            image: The uploaded image file
+            image: The uploaded image file (any Pillow-decodable format)
             uploaded_date: The date of upload
             page_start_date: Optional start date for the page
             
@@ -32,7 +32,7 @@ class IPageService(ABC):
             The created page record
             
         Raises:
-            ValueError: If image format is invalid or file too large
+            ValueError: If image cannot be decoded or file too large
         """
         ...
     
@@ -169,14 +169,30 @@ class IPageService(ABC):
         ...
 
     @abstractmethod
-    def get_image_url(self, image_path: str) -> str:
+    def get_image_url(self, image_path: str, *, cache_bust: int | None = None) -> str:
         """
-        Construct the full URL for an image path.
-        
+        Construct the client URL for an image path (root-relative by default).
+
         Args:
             image_path: The relative image path
-            
+            cache_bust: Optional query fragment so browsers reload after in-place edits
+
         Returns:
-            The full URL to the image
+            The URL to the image
+        """
+        ...
+
+    @abstractmethod
+    async def rotate_page_image(
+        self,
+        page_id: UUID,
+        user_id: UUID,
+        delta_clockwise_degrees: int,
+    ) -> dict[str, Any]:
+        """
+        Rotate the stored page image by a multiple of 90° (relative).
+
+        Raises:
+            ValueError: Page not found, missing file, or invalid delta
         """
         ...
