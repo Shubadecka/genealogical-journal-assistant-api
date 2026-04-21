@@ -3,6 +3,7 @@
 from typing import AsyncGenerator
 
 from sqlalchemy import event
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.pool import NullPool
 from pgvector.asyncpg import register_vector
@@ -10,10 +11,21 @@ from pgvector.asyncpg import register_vector
 from app.core.config import settings
 
 
-# Create async engine
-# Using asyncpg as the driver
+# Build the URL via URL.create so username/password special characters
+# (e.g. '!', '@', ':', '/') are safely escaped instead of corrupting the
+# parsed host/port.
+_db_url = URL.create(
+    drivername="postgresql+asyncpg",
+    username=settings.database_user,
+    password=settings.database_password,
+    host=settings.database_host,
+    port=settings.database_port,
+    database=settings.database_name,
+)
+print(f"Database URL: {_db_url}")
+
 _engine = create_async_engine(
-    f"postgresql+asyncpg://{settings.database_user}:{settings.database_password}@{settings.database_host}:{settings.database_port}/{settings.database_name}",
+    _db_url,
     echo=False,  # Set to True for SQL query logging
     poolclass=NullPool,  # Use NullPool for better async compatibility
 )
