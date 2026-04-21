@@ -1,0 +1,40 @@
+# Secrets / local config
+.env
+.env.*
+!.env.example
+
+# VCS
+.git
+.gitignore
+
+# Python bytecode / caches
+__pycache__
+*.py[cod]
+*$py.class
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Virtual envs
+.venv
+venv
+env
+
+# Tests (not needed in runtime image)
+tests
+pytest.ini
+requirements-test.txt
+
+# Editor / OS cruft
+.vscode
+.idea
+.DS_Store
+
+# Local artifacts
+uploads
+*.log
+
+# Docker / compose files themselves
+Dockerfile*
+docker-compose*.yml
+.dockerignore

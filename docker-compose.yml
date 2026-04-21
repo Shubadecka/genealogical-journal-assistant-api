@@ -23,7 +23,7 @@ services:
       retries: 5
 
   api:
-    image: shubadecka/genealogical-journal-assistant-api:v1.0.0
+    image: shubadecka/genealogical-journal-assistant-api:v1.0.1
     ports:
       - "${API_PUBLISH_PORT:-1442}:1442"
     depends_on:
